@@ -224,8 +224,11 @@ fn main() {
     for pool in pools.into_iter() {
         // update pool
         let length = update_pks_lengths[pool_count];
-        let _account_slice = &update_accounts[account_ptr..account_ptr + length].to_vec();
-        account_ptr += length;
+        // Adjust for the fact that we popped one element from update_accounts
+        // The last pool's length needs to be reduced by 1 since we popped an element
+        let adjusted_length = if pool_count == pools.len() - 1 { length - 1 } else { length };
+        let _account_slice = &update_accounts[account_ptr..account_ptr + adjusted_length].to_vec();
+        account_ptr += adjusted_length;
 
         // pool.set_update_accounts(*account_slice);
 
