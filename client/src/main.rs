@@ -224,8 +224,10 @@ fn main() {
     for pool in pools.into_iter() {
         // update pool
         let length = update_pks_lengths[pool_count];
-        let _account_slice = &update_accounts[account_ptr..account_ptr + length].to_vec();
-        account_ptr += length;
+        // Ensure we don't exceed the bounds of update_accounts
+        let end_idx = std::cmp::min(account_ptr + length, update_accounts.len());
+        let _account_slice = &update_accounts[account_ptr..end_idx].to_vec();
+        account_ptr = end_idx;
 
         // pool.set_update_accounts(*account_slice);
 
