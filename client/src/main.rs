@@ -224,8 +224,8 @@ fn main() {
     for pool in pools.into_iter() {
         // update pool
         let length = update_pks_lengths[pool_count];
-        // Adjust for the fact that we popped one element from update_accounts
-        // The last pool's length needs to be reduced by 1 since we popped an element
+        // 由于我们在第211行从update_accounts中pop了一个元素，
+        // 最后一个池的长度需要减1
         let adjusted_length = if pool_count == pools.len() - 1 { length - 1 } else { length };
         let _account_slice = &update_accounts[account_ptr..account_ptr + adjusted_length].to_vec();
         account_ptr += adjusted_length;
