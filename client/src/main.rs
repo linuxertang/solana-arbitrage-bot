@@ -16,7 +16,7 @@ use std::vec;
 
 use clap::Parser;
 
-use log::{debug, info, warn};
+use log::{debug, info, warn, error};
 use solana_sdk::account::Account;
 
 use client::arb::*;
@@ -199,21 +199,20 @@ fn main() {
         let accounts = connection.get_multiple_accounts(token_addr_chunk).unwrap();
         update_accounts.push(accounts);
     }
-    let mut update_accounts = update_accounts
-        .concat()
-        .into_iter()
-        .filter(|s| s.is_some())
-        .collect::<Vec<Option<Account>>>();
+    let mut update_accounts = update_accounts.concat();
 
     info!("update accounts is {:?}", update_accounts.len());
     // slide it out here
     println!("accounts: {:#?}", update_accounts.clone());
-    let init_token_acc = update_accounts.pop().unwrap().unwrap();
-    let init_token_balance = unpack_token_account(&init_token_acc.data).amount as u128;
-    info!(
-        "init token acc: {:?}, balance: {:#}",
-        init_token_acc, init_token_balance
-    );
+    let init_token_acc_opt = update_accounts.pop().and_then(|a| a);
+    let init_token_balance = match init_token_acc_opt.as_ref() {
+        Some(acc) => unpack_token_account(&acc.data).amount as u128,
+        None => {
+            warn!("starting token account missing; defaulting start balance to 0");
+            0
+        }
+    };
+    info!("init token acc present: {}", init_token_acc_opt.is_some());
     info!("starting balance = {}", init_token_balance);
 
     info!("setting up exchange graph...");
@@ -224,26 +223,58 @@ fn main() {
     for pool in pools.into_iter() {
         // update pool
         let length = update_pks_lengths[pool_count];
-        let _account_slice = &update_accounts[account_ptr..account_ptr + length].to_vec();
+        if account_ptr + length > update_accounts.len() {
+            error!(
+                "account_ptr + length ({}) exceeds update_accounts length ({})",
+                account_ptr + length,
+                update_accounts.len()
+            );
+            break;
+        }
+        let account_slice = update_accounts[account_ptr..account_ptr + length].to_vec();
         account_ptr += length;
 
-        // pool.set_update_accounts(*account_slice);
+        // If any required account is missing, skip updating this pool and do not add it to the graph
+        let has_missing = account_slice.iter().any(|a| a.is_none());
+        if !has_missing {
+            // safe to unwrap inside pool-specific logic
+            // note: we pass the cluster in case implementations need it
+            // and they already unwrap internally
+            // (we validated none are missing above)
+            let mut pool_ref = pool;
+            pool_ref.set_update_accounts(account_slice, cluster.clone());
+            // add pool to graph below
+            // fallthrough
+            
+            // add pool to graph
+            let idxs = &all_mint_idxs[pool_count * 2..(pool_count + 1) * 2].to_vec();
+            let idx0 = PoolIndex(idxs[0]);
+            let idx1 = PoolIndex(idxs[1]);
 
-        // add pool to graph
-        let idxs = &all_mint_idxs[pool_count * 2..(pool_count + 1) * 2].to_vec();
-        let idx0 = PoolIndex(idxs[0]);
-        let idx1 = PoolIndex(idxs[1]);
-
-        let mut pool_ptr = PoolQuote::new(Rc::new(pool));
-        add_pool_to_graph(&mut graph, idx0, idx1, &mut pool_ptr.clone());
-        add_pool_to_graph(&mut graph, idx1, idx0, &mut pool_ptr);
+            let mut pool_ptr = PoolQuote::new(Rc::new(pool_ref));
+            add_pool_to_graph(&mut graph, idx0, idx1, &mut pool_ptr.clone());
+            add_pool_to_graph(&mut graph, idx1, idx0, &mut pool_ptr);
+        } else {
+            warn!(
+                "skipping pool {} due to missing update accounts",
+                pool.get_name()
+            );
+        }
 
         pool_count += 1;
     }
 
+    // Rebuild graph_edges based on successfully added graph entries to ensure consistency
+    let mut graph_edges_built = vec![HashSet::new(); token_mints.len()];
+    for (src_idx, edge) in &graph.0 {
+        for (dst_idx, _pools) in &edge.0 {
+            graph_edges_built[src_idx.0].insert(dst_idx.0);
+        }
+    }
+
     let arbitrager = Arbitrager {
         token_mints,
-        graph_edges,
+        graph_edges: graph_edges_built,
         graph,
         cluster,
         owner: rc_owner,
